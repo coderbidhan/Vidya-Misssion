@@ -7,44 +7,73 @@ use App\Http\Requests\Admin\BulkQuestionsRequest;
 use App\Http\Requests\Admin\QuestionRequest;
 use App\Models\Question;
 use App\Models\Test;
+use App\Services\ExcelQuestionService;
 use App\Traits\ApiResponse;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 
 class QuestionController extends Controller
 {
     use ApiResponse;
 
     /**
-     * Bulk add questions to a test.
+     * Download the official Excel (.xlsx) template for bulk question upload.
+     *
+     * GET /api/admin/questions/template
+     */
+    public function downloadTemplate(ExcelQuestionService $excelService): Response
+    {
+        $binary = $excelService->buildTemplateXlsx();
+
+        return response($binary, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition' => 'attachment; filename="vidyamission_questions_template.xlsx"',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate',
+        ]);
+    }
+
+    /**
+     * Bulk add questions to a test (supports Excel .xlsx / .csv file upload or JSON payload).
      *
      * POST /api/admin/tests/{id}/questions
      */
-    public function bulkStore(BulkQuestionsRequest $request, int $testId): JsonResponse
+    public function bulkStore(BulkQuestionsRequest $request, int $testId, ExcelQuestionService $excelService): JsonResponse
     {
         $test = Test::findOrFail($testId);
 
-        $questions = collect($request->questions)->map(fn ($q, $index) => [
+        $rawQuestions = $request->hasFile('file')
+            ? $excelService->parseUploadedFile($request->file('file'))
+            : $request->input('questions', []);
+
+        $nextSort = ((int) Question::where('test_id', $test->id)->max('sort_order')) + 1;
+        $now = now();
+
+        $questions = collect($rawQuestions)->values()->map(fn ($q, $index) => [
             'test_id' => $test->id,
-            'question_text' => strip_tags($q['question_text']),
-            'option_a' => strip_tags($q['option_a']),
-            'option_b' => strip_tags($q['option_b']),
-            'option_c' => strip_tags($q['option_c']),
-            'option_d' => strip_tags($q['option_d']),
-            'correct_option' => $q['correct_option'],
-            'marks' => $q['marks'] ?? 1,
-            'sort_order' => $q['sort_order'] ?? $index,
-            'created_at' => now(),
-            'updated_at' => now(),
+            'question_text' => strip_tags((string) $q['question_text']),
+            'option_a' => strip_tags((string) $q['option_a']),
+            'option_b' => strip_tags((string) $q['option_b']),
+            'option_c' => strip_tags((string) $q['option_c']),
+            'option_d' => strip_tags((string) $q['option_d']),
+            'correct_option' => strtolower((string) $q['correct_option']),
+            'marks' => isset($q['marks']) ? (int) $q['marks'] : 1,
+            'sort_order' => isset($q['sort_order']) ? (int) $q['sort_order'] : ($nextSort + $index),
+            'created_at' => $now,
+            'updated_at' => $now,
         ])->toArray();
 
-        Question::insert($questions);
+        DB::transaction(function () use ($questions, $test) {
+            foreach (array_chunk($questions, 250) as $chunk) {
+                Question::insert($chunk);
+            }
 
-        // Recalculate total_marks
-        $totalMarks = Question::where('test_id', $test->id)->sum('marks');
-        $test->update(['total_marks' => $totalMarks]);
+            $totalMarks = (int) Question::where('test_id', $test->id)->sum('marks');
+            $test->update(['total_marks' => $totalMarks]);
+        });
 
         return $this->successResponse(
-            Question::where('test_id', $test->id)->makeVisible('correct_option')->get(),
+            Question::where('test_id', $test->id)->orderBy('sort_order')->get()->makeVisible('correct_option'),
             count($questions).' questions added.',
             201
         );

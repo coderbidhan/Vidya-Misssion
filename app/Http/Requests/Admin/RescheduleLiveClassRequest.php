@@ -30,22 +30,34 @@ class RescheduleLiveClassRequest extends FormRequest
             $classId = $this->route('id') ?? $this->route('live_class');
             $liveClass = LiveClass::find($classId);
 
-            if ($liveClass && $liveClass->teacher_id && $this->scheduled_at) {
+            if (! $liveClass) {
+                return;
+            }
+
+            if (! $liveClass->canReschedule()) {
+                $validator->errors()->add('status', "Cannot reschedule a live class that is currently '{$liveClass->status}'.");
+
+                return;
+            }
+
+            if ($liveClass->teacher_id && $this->scheduled_at) {
                 $duration = $this->duration_minutes ?? $liveClass->duration_minutes ?? 60;
-                $start = Carbon::parse($this->scheduled_at);
+                $start = Carbon::parse($this->scheduled_at)->utc();
                 $end = $start->copy()->addMinutes((int) $duration);
 
-                $overlapExists = LiveClass::where('teacher_id', $liveClass->teacher_id)
+                $candidates = LiveClass::where('teacher_id', $liveClass->teacher_id)
                     ->whereIn('status', ['scheduled', 'live'])
                     ->where('id', '!=', $liveClass->id)
-                    ->where(function ($q) use ($start, $end) {
-                        $q->whereBetween('scheduled_at', [$start, $end])
-                            ->orWhere(function ($sub) use ($start) {
-                                $sub->where('scheduled_at', '<=', $start)
-                                    ->where('ends_at', '>', $start);
-                            });
-                    })
-                    ->exists();
+                    ->where('scheduled_at', '<', $end)
+                    ->get(['id', 'scheduled_at', 'ends_at', 'duration_minutes']);
+
+                $overlapExists = $candidates->contains(function (LiveClass $other) use ($start) {
+                    $otherEnd = $other->ends_at
+                        ? $other->ends_at->copy()->utc()
+                        : $other->scheduled_at->copy()->utc()->addMinutes((int) ($other->duration_minutes ?? 60));
+
+                    return $otherEnd->gt($start);
+                });
 
                 if ($overlapExists) {
                     $validator->errors()->add('scheduled_at', 'The assigned teacher has a scheduling conflict during this new time window.');

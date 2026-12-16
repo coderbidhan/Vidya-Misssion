@@ -79,6 +79,29 @@ class AdminWebViewsTest extends TestCase
             ->assertSee('quickAddClassModal');
     }
 
+    public function test_authenticated_admin_can_access_tests_view_with_cascading_dropdowns_and_delete(): void
+    {
+        $response = $this->withSession([
+            'admin_token' => 'mock-token',
+            'admin_user' => [
+                'id' => $this->admin->id,
+                'name' => $this->admin->name,
+                'email' => $this->admin->email,
+                'role' => 'admin',
+            ],
+        ])->get('/admin/tests');
+
+        $response->assertOk()
+            ->assertSee('Tests & Questions')
+            ->assertSee('id="at-class"', false)
+            ->assertSee('id="at-subject"', false)
+            ->assertSee('id="at-chapter"', false)
+            ->assertSee('cascadeTestModal', false)
+            ->assertSee('deleteTest(', false)
+            ->assertSee('downloadQuestionTemplate', false)
+            ->assertSee('id="bulk-excel-file"', false);
+    }
+
     public function test_home_page_displays_app_download_section_with_playstore_link(): void
     {
         $response = $this->get('/');

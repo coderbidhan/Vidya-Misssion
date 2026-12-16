@@ -21,24 +21,29 @@ class AnalyticsController extends Controller
      */
     public function overview(): JsonResponse
     {
-        $totalStudents = User::where('role', 'student')->count();
-        $totalTeachers = User::where('role', 'teacher')->count();
-        $trialUsers = User::where('role', 'student')
-            ->whereNotNull('trial_starts_at')
-            ->where('trial_ends_at', '>=', now())
-            ->count();
+        $now = now();
+
+        $userAgg = User::selectRaw(
+            'SUM(CASE WHEN role = ? THEN 1 ELSE 0 END) as total_students,
+            SUM(CASE WHEN role = ? THEN 1 ELSE 0 END) as total_teachers,
+            SUM(CASE WHEN role = ? AND trial_starts_at IS NOT NULL AND trial_ends_at >= ? THEN 1 ELSE 0 END) as trial_users',
+            ['student', 'teacher', 'student', $now]
+        )->first();
+
         $activeSubscriptions = UserSubscription::where('payment_status', 'completed')
-            ->where('starts_at', '<=', now())
-            ->where('ends_at', '>=', now())
+            ->where('starts_at', '<=', $now)
+            ->where('ends_at', '>=', $now)
             ->count();
-        $totalRevenue = UserSubscription::where('payment_status', 'completed')->sum(
-            \DB::raw('(SELECT price FROM subscriptions WHERE subscriptions.id = user_subscriptions.subscription_id)')
-        );
+
+        $totalRevenue = UserSubscription::query()
+            ->join('subscriptions', 'subscriptions.id', '=', 'user_subscriptions.subscription_id')
+            ->where('user_subscriptions.payment_status', 'completed')
+            ->sum('subscriptions.price');
 
         return $this->successResponse([
-            'total_students' => $totalStudents,
-            'total_teachers' => $totalTeachers,
-            'trial_users' => $trialUsers,
+            'total_students' => (int) ($userAgg->total_students ?? 0),
+            'total_teachers' => (int) ($userAgg->total_teachers ?? 0),
+            'trial_users' => (int) ($userAgg->trial_users ?? 0),
             'active_subscriptions' => $activeSubscriptions,
             'total_revenue' => round((float) $totalRevenue, 2),
         ]);

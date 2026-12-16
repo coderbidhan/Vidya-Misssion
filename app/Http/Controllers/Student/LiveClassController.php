@@ -126,8 +126,10 @@ class LiveClassController extends Controller
             $query->where('status', '!=', 'cancelled');
         }
 
+        $perPage = min(max($request->integer('per_page', 20), 1), 50);
+
         $classes = $query->orderBy('scheduled_at', 'desc')
-            ->paginate($request->integer('per_page', 20));
+            ->paginate($perPage);
 
         $classes->getCollection()->transform(function ($class) use ($hasAccess) {
             return [

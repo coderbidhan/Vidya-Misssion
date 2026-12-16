@@ -40,29 +40,33 @@ class PaymentManagementController extends Controller
             $query->whereDate('created_at', '<=', $toDate);
         }
 
-        // Aggregate statistics using exact integer paise
-        $totalTransactions = (clone $query)->count();
-        $capturedCount = (clone $query)->where('status', 'captured')->count();
-        $pendingCount = (clone $query)->where('status', 'pending')->count();
-        $failedCount = (clone $query)->where('status', 'failed')->count();
-        $refundedCount = (clone $query)->whereIn('status', ['refunded', 'partially_refunded'])->count();
+        // Single conditional aggregation query instead of 10 separate COUNT/SUM round-trips
+        $agg = (clone $query)->selectRaw(
+            "COUNT(*) as total_transactions,
+            SUM(CASE WHEN status = 'captured' THEN 1 ELSE 0 END) as captured_count,
+            SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending_count,
+            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_count,
+            SUM(CASE WHEN status IN ('refunded', 'partially_refunded') THEN 1 ELSE 0 END) as refunded_count,
+            COALESCE(SUM(CASE WHEN status IN ('captured', 'partially_refunded', 'refunded') THEN amount ELSE 0 END), 0) as total_captured_paise,
+            COALESCE(SUM(amount_refunded), 0) as total_refunded_paise,
+            COALESCE(SUM(CASE WHEN purpose = 'subscription_purchase' AND status IN ('captured', 'partially_refunded', 'refunded') THEN amount ELSE 0 END), 0) as sub_purchase_paise,
+            COALESCE(SUM(CASE WHEN purpose = 'subscription_renewal' AND status IN ('captured', 'partially_refunded', 'refunded') THEN amount ELSE 0 END), 0) as sub_renewal_paise,
+            COALESCE(SUM(CASE WHEN purpose = 'one_time_purchase' AND status IN ('captured', 'partially_refunded', 'refunded') THEN amount ELSE 0 END), 0) as one_time_paise"
+        )->first();
 
-        $totalCapturedPaise = (int) (clone $query)->whereIn('status', ['captured', 'partially_refunded', 'refunded'])->sum('amount');
-        $totalRefundedPaise = (int) (clone $query)->sum('amount_refunded');
+        $totalTransactions = (int) ($agg->total_transactions ?? 0);
+        $capturedCount = (int) ($agg->captured_count ?? 0);
+        $pendingCount = (int) ($agg->pending_count ?? 0);
+        $failedCount = (int) ($agg->failed_count ?? 0);
+        $refundedCount = (int) ($agg->refunded_count ?? 0);
+
+        $totalCapturedPaise = (int) ($agg->total_captured_paise ?? 0);
+        $totalRefundedPaise = (int) ($agg->total_refunded_paise ?? 0);
         $netCollectedPaise = max(0, $totalCapturedPaise - $totalRefundedPaise);
 
-        // Revenue by purpose
-        $subPurchasePaise = (int) (clone $query)->where('purpose', 'subscription_purchase')
-            ->whereIn('status', ['captured', 'partially_refunded', 'refunded'])
-            ->sum('amount');
-
-        $subRenewalPaise = (int) (clone $query)->where('purpose', 'subscription_renewal')
-            ->whereIn('status', ['captured', 'partially_refunded', 'refunded'])
-            ->sum('amount');
-
-        $oneTimePaise = (int) (clone $query)->where('purpose', 'one_time_purchase')
-            ->whereIn('status', ['captured', 'partially_refunded', 'refunded'])
-            ->sum('amount');
+        $subPurchasePaise = (int) ($agg->sub_purchase_paise ?? 0);
+        $subRenewalPaise = (int) ($agg->sub_renewal_paise ?? 0);
+        $oneTimePaise = (int) ($agg->one_time_paise ?? 0);
 
         // Pending refund counts
         $pendingRefundCount = Refund::where('status', 'pending')->count();
@@ -133,7 +137,9 @@ class PaymentManagementController extends Controller
             })
             ->orderByDesc('created_at');
 
-        return $this->paginatedResponse($query->paginate(20));
+        $perPage = min(max($request->integer('per_page', 20), 1), 100);
+
+        return $this->paginatedResponse($query->paginate($perPage));
     }
 
     /**
@@ -238,6 +244,8 @@ class PaymentManagementController extends Controller
             ->when($eventType, fn ($q) => $q->where('event_type', $eventType))
             ->orderByDesc('created_at');
 
-        return $this->paginatedResponse($query->paginate(25));
+        $perPage = min(max($request->integer('per_page', 25), 1), 100);
+
+        return $this->paginatedResponse($query->paginate($perPage));
     }
 }

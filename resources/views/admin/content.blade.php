@@ -403,12 +403,13 @@
                         <option value="google_meet">Google Meet</option>
                         <option value="zoom">Zoom</option>
                         <option value="teams">MS Teams</option>
+                        <option value="youtube_live">YouTube Live</option>
                         <option value="other">Other</option>
                     </select>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Duration (minutes) *</label>
-                    <input type="number" class="form-control" id="lc-duration" value="60" min="1">
+                    <input type="number" class="form-control" id="lc-duration" value="60" min="5" max="480">
                 </div>
             </div>
             <div class="form-group">
@@ -451,6 +452,7 @@
                         <option value="google_meet">Google Meet</option>
                         <option value="zoom">Zoom</option>
                         <option value="teams">MS Teams</option>
+                        <option value="youtube_live">YouTube Live</option>
                         <option value="other">Other</option>
                     </select>
                 </div>
@@ -893,6 +895,15 @@ function resetLiveFilters() {
     filterLive();
 }
 
+let editingLiveClassData = null;
+
+function formatLocalDatetimeInput(isoString) {
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 async function loadLive(page = 1) {
     livePage = page;
     const cls = document.getElementById('live-filter-class').value;
@@ -919,12 +930,12 @@ async function loadLive(page = 1) {
                     <div style="font-size:0.75rem;color:var(--text-muted)">${escapeHtml(c.description || '')}</div>
                 </td>
                 <td>
-                    <div>${escapeHtml(c.chapter?.title || '—')}</div>
-                    <span class="badge badge-purple" style="font-size:0.65rem">Class ${c.chapter?.class_level || 'All'}</span>
+                    <div>${escapeHtml(c.chapter?.title || c.subject?.name || 'Whole Subject')}</div>
+                    <span class="badge badge-purple" style="font-size:0.65rem">Class ${c.class_level || c.chapter?.class_level || 'All'}</span>
                 </td>
                 <td>${escapeHtml(c.teacher?.name || '—')}</td>
                 <td><span class="badge badge-neutral">${escapeHtml((c.platform||'').replace('_',' '))}</span></td>
-                <td style="font-size:0.8rem">${c.scheduled_at ? new Date(c.scheduled_at).toLocaleString('en-IN') : '—'}</td>
+                <td style="font-size:0.8rem">${c.scheduled_at ? new Date(c.scheduled_at).toLocaleString('en-IN', { timeZone: c.timezone || 'Asia/Kolkata' }) : '—'}</td>
                 <td>
                     <select class="filter-select" style="font-size:0.75rem;padding:0.25rem 0.5rem" onchange="updateLiveStatus(${c.id}, this.value)">
                         ${['scheduled','live','completed','cancelled'].map(s =>
@@ -948,6 +959,7 @@ async function openEditLive(id) {
     try {
         const res = await api('GET', `/admin/live-classes/${id}`);
         const c = res.data;
+        editingLiveClassData = c;
         document.getElementById('edit-lc-id').value = c.id;
         document.getElementById('edit-lc-title').value = c.title;
         document.getElementById('edit-lc-platform').value = c.platform || 'google_meet';
@@ -956,7 +968,7 @@ async function openEditLive(id) {
         document.getElementById('edit-lc-status').value = c.status || 'scheduled';
         document.getElementById('edit-lc-desc').value = c.description || '';
         if (c.scheduled_at) {
-            document.getElementById('edit-lc-scheduled').value = new Date(c.scheduled_at).toISOString().slice(0, 16);
+            document.getElementById('edit-lc-scheduled').value = formatLocalDatetimeInput(c.scheduled_at);
         }
         openModal('editLiveModal');
     } catch(e) { toast(e.message, 'error'); }
@@ -964,14 +976,20 @@ async function openEditLive(id) {
 
 async function updateLive() {
     const id = document.getElementById('edit-lc-id').value;
+    const schedVal = document.getElementById('edit-lc-scheduled').value;
     try {
         await api('PUT', `/admin/live-classes/${id}`, {
-            title: document.getElementById('edit-lc-title').value,
+            class_level: editingLiveClassData?.class_level ?? null,
+            subject_id: editingLiveClassData?.subject_id ?? null,
+            chapter_id: editingLiveClassData?.chapter_id ?? null,
+            teacher_id: editingLiveClassData?.teacher_id,
+            title: document.getElementById('edit-lc-title').value.trim(),
             platform: document.getElementById('edit-lc-platform').value,
-            meeting_url: document.getElementById('edit-lc-url').value,
-            duration_minutes: parseInt(document.getElementById('edit-lc-duration').value) || 60,
+            meeting_url: document.getElementById('edit-lc-url').value.trim(),
+            duration_minutes: parseInt(document.getElementById('edit-lc-duration').value, 10) || 60,
             status: document.getElementById('edit-lc-status').value,
-            scheduled_at: document.getElementById('edit-lc-scheduled').value,
+            scheduled_at: schedVal ? new Date(schedVal).toISOString() : editingLiveClassData?.scheduled_at,
+            timezone: editingLiveClassData?.timezone || 'Asia/Kolkata',
             description: document.getElementById('edit-lc-desc').value || null,
         });
         toast('Live class updated successfully!', 'success');
@@ -981,15 +999,18 @@ async function updateLive() {
 }
 
 async function createLive() {
+    const schedVal = document.getElementById('lc-scheduled').value;
     try {
         await api('POST', '/admin/live-classes', {
-            chapter_id: parseInt(document.getElementById('lc-chapter').value),
-            teacher_id: parseInt(document.getElementById('lc-teacher').value),
-            title: document.getElementById('lc-title').value,
+            class_level: parseInt(document.getElementById('lc-class').value, 10) || null,
+            subject_id: parseInt(document.getElementById('lc-subject').value, 10) || null,
+            chapter_id: parseInt(document.getElementById('lc-chapter').value, 10) || null,
+            teacher_id: parseInt(document.getElementById('lc-teacher').value, 10),
+            title: document.getElementById('lc-title').value.trim(),
             platform: document.getElementById('lc-platform').value,
-            meeting_url: document.getElementById('lc-url').value,
-            duration_minutes: parseInt(document.getElementById('lc-duration').value),
-            scheduled_at: document.getElementById('lc-scheduled').value,
+            meeting_url: document.getElementById('lc-url').value.trim(),
+            duration_minutes: parseInt(document.getElementById('lc-duration').value, 10),
+            scheduled_at: schedVal ? new Date(schedVal).toISOString() : '',
             description: document.getElementById('lc-desc').value || null,
         });
         toast('Live class scheduled successfully!', 'success');
@@ -1002,15 +1023,19 @@ async function updateLiveStatus(id, status) {
     try {
         await api('PATCH', `/admin/live-classes/${id}/status`, { status });
         toast('Status updated!', 'success');
-    } catch(e) { toast(e.message, 'error'); }
+    } catch(e) {
+        toast(e.message, 'error');
+        loadLive(livePage);
+    }
 }
 
 async function deleteLive(id) {
-    if (confirm('Delete this live class?')) {
+    if (!confirm('Delete this live class?')) return;
+    try {
         await api('DELETE', `/admin/live-classes/${id}`);
         toast('Live class deleted.', 'success');
         loadLive(livePage);
-    }
+    } catch(e) { toast(e.message, 'error'); }
 }
 
 // ══════════════ STUDY NOTES ══════════════

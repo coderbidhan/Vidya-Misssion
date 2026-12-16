@@ -68,7 +68,8 @@ class UserController extends Controller
             })
             ->orderByDesc('created_at');
 
-        $paginator = $query->paginate(20);
+        $perPage = min(max($request->integer('per_page', 20), 1), 100);
+        $paginator = $query->paginate($perPage);
         $paginator->getCollection()->transform(function ($student) {
             $student->account_password = $student->plain_password;
             return $student;
@@ -280,10 +281,15 @@ class UserController extends Controller
      */
     public function teachers(Request $request): JsonResponse
     {
+        $perPage = min(max($request->integer('per_page', 20), 1), 200);
+
         $teachers = User::where('role', 'teacher')
             ->with(['teacherProfile', 'subjects' => function ($query) {
                 $query->select('subjects.id', 'subjects.name', 'teacher_subjects.class_level');
             }])
+            ->when($request->has('is_active') && $request->input('is_active') !== '', function ($q) use ($request) {
+                $q->where('is_active', $request->boolean('is_active'));
+            })
             ->when($request->filled('class_level'), function ($q) use ($request) {
                 $q->whereHas('subjects', function ($q2) use ($request) {
                     $q2->where('teacher_subjects.class_level', $request->class_level);
@@ -292,7 +298,8 @@ class UserController extends Controller
                     }
                 });
             })
-            ->paginate(20);
+            ->orderBy('name')
+            ->paginate($perPage);
 
         return $this->paginatedResponse($teachers);
     }
@@ -374,22 +381,24 @@ class UserController extends Controller
     {
         $teacher = User::where('role', 'teacher')->findOrFail($id);
 
-        // Convert [{class_level, subject_id}] to sync array format for Eloquent
-        $syncData = [];
+        $now = now();
+        $rows = [];
         foreach ($request->assignments as $assignment) {
-            // Eloquent sync needs an array of properties if there are duplicates,
-            // but since we can't easily sync duplicates with the same subject_id using sync()
-            // we have to delete and insert manually or use detach+attach.
-            $syncData[] = [
+            $rows[] = [
+                'teacher_id' => $teacher->id,
                 'subject_id' => $assignment['subject_id'],
                 'class_level' => $assignment['class_level'],
+                'created_at' => $now,
+                'updated_at' => $now,
             ];
         }
 
-        $teacher->subjects()->detach();
-        foreach ($syncData as $data) {
-            $teacher->subjects()->attach($data['subject_id'], ['class_level' => $data['class_level']]);
-        }
+        DB::transaction(function () use ($teacher, $rows) {
+            $teacher->subjects()->detach();
+            if (! empty($rows)) {
+                DB::table('teacher_subjects')->insert($rows);
+            }
+        });
 
         return $this->successResponse(
             $teacher->subjects()->get(['subjects.id', 'subjects.name', 'teacher_subjects.class_level']),
@@ -402,7 +411,8 @@ class UserController extends Controller
      */
     public function admins(Request $request): JsonResponse
     {
-        $admins = User::where('role', 'admin')->paginate(20);
+        $perPage = min(max($request->integer('per_page', 20), 1), 100);
+        $admins = User::where('role', 'admin')->paginate($perPage);
 
         return $this->paginatedResponse($admins);
     }

@@ -12,6 +12,7 @@ use App\Services\ProgressService;
 use App\Traits\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class TestController extends Controller
 {
@@ -68,10 +69,12 @@ class TestController extends Controller
             ], 'Subscription required to view questions and attempt this test.');
         }
 
-        // Questions are hidden correct_option by default via model $hidden
+        // Avoid SQL ORDER BY RAND() table scan; shuffle in PHP instead
         $questions = $test->questions()
-            ->inRandomOrder()
-            ->get(['id', 'test_id', 'question_text', 'option_a', 'option_b', 'option_c', 'option_d', 'marks', 'sort_order']);
+            ->orderBy('sort_order')
+            ->get(['id', 'test_id', 'question_text', 'option_a', 'option_b', 'option_c', 'option_d', 'marks', 'sort_order'])
+            ->shuffle()
+            ->values();
 
         return $this->successResponse([
             'test' => $test->only(['id', 'title', 'total_marks', 'pass_marks', 'duration_minutes']),
@@ -131,29 +134,33 @@ class TestController extends Controller
 
         $isPassed = $score >= $test->pass_marks;
 
-        $attempt = TestAttempt::create([
-            'test_id' => $test->id,
-            'user_id' => $user->id,
-            'score' => $score,
-            'total_marks' => $test->total_marks,
-            'is_passed' => $isPassed,
-            'answers' => $answers,
-            'started_at' => now(),
-            'completed_at' => now(),
-        ]);
-
-        $reward = null;
-
-        if ($isPassed) {
-            $chapter = $test->chapter;
-            $this->progressService->markChapterComplete($user, $chapter);
-            $reward = $this->progressService->awardReward($user, $chapter, 'test_pass', [
-                'test_title' => $test->title,
+        [$attempt, $reward] = DB::transaction(function () use ($test, $user, $score, $isPassed, $answers) {
+            $attempt = TestAttempt::create([
+                'test_id' => $test->id,
+                'user_id' => $user->id,
                 'score' => $score,
-                'total' => $test->total_marks,
-                'message' => 'Congratulations! You passed the test!',
+                'total_marks' => $test->total_marks,
+                'is_passed' => $isPassed,
+                'answers' => $answers,
+                'started_at' => now(),
+                'completed_at' => now(),
             ]);
-        }
+
+            $reward = null;
+
+            if ($isPassed) {
+                $chapter = $test->chapter;
+                $this->progressService->markChapterComplete($user, $chapter);
+                $reward = $this->progressService->awardReward($user, $chapter, 'test_pass', [
+                    'test_title' => $test->title,
+                    'score' => $score,
+                    'total' => $test->total_marks,
+                    'message' => 'Congratulations! You passed the test!',
+                ]);
+            }
+
+            return [$attempt, $reward];
+        });
 
         return $this->successResponse([
             'attempt_id' => $attempt->id,

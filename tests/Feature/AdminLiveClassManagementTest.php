@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Models\Chapter;
 use App\Models\ClassSubject;
 use App\Models\LiveClass;
+use App\Models\Notification;
+use App\Models\StudentProfile;
 use App\Models\Subject;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -383,5 +385,223 @@ class AdminLiveClassManagementTest extends TestCase
         $response->assertStatus(200);
         $response->assertSee('Live Classes Management');
         $response->assertSee('Total Live Classes');
+        $response->assertSee('function fetchLiveClasses', false);
+        $response->assertSee('/meeting-link', false);
+        $response->assertDontSee('showToast(', false);
+    }
+
+    /**
+     * YouTube Live platform and long Teams URLs (>255 chars) are persisted cleanly.
+     */
+    public function test_youtube_live_and_long_teams_urls_are_supported(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $ytResponse = $this->postJson('/api/admin/live-classes', [
+            'class_level' => 10,
+            'subject_id' => $this->subject->id,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'YouTube Live Marathon',
+            'platform' => 'youtube_live',
+            'meeting_url' => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            'scheduled_at' => now()->addDays(2)->toDateTimeString(),
+            'duration_minutes' => 60,
+        ]);
+
+        $ytResponse->assertStatus(201)
+            ->assertJsonPath('data.platform', 'youtube_live')
+            ->assertJsonPath('data.meeting_id', 'dQw4w9WgXcQ');
+
+        $longTeamsUrl = 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_'.str_repeat('a1b2c3d4', 45).'/0?context=%7b%22Tid%22%3a%2212345%22%7d';
+        $this->assertGreaterThan(350, strlen($longTeamsUrl));
+
+        $teamsResponse = $this->postJson('/api/admin/live-classes', [
+            'class_level' => 9,
+            'subject_id' => $this->subject->id,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'Long Teams Session',
+            'platform' => 'teams',
+            'meeting_url' => $longTeamsUrl,
+            'scheduled_at' => now()->addDays(3)->toDateTimeString(),
+            'duration_minutes' => 60,
+        ]);
+
+        $teamsResponse->assertStatus(201)
+            ->assertJsonPath('data.meeting_url', $longTeamsUrl);
+    }
+
+    /**
+     * Admin can update meeting link independently via PATCH /meeting-link.
+     */
+    public function test_admin_can_update_meeting_link_via_patch_endpoint(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $liveClass = LiveClass::create([
+            'class_level' => 10,
+            'subject_id' => $this->subject->id,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'Link Replace Test',
+            'platform' => 'google_meet',
+            'meeting_url' => 'https://meet.google.com/old-meet-url',
+            'scheduled_at' => now()->addDays(1),
+            'duration_minutes' => 60,
+            'status' => 'scheduled',
+        ]);
+
+        // Mismatched provider link should return 422
+        $badRes = $this->patchJson("/api/admin/live-classes/{$liveClass->id}/meeting-link", [
+            'platform' => 'google_meet',
+            'meeting_url' => 'https://zoom.us/j/9876543210',
+        ]);
+        $badRes->assertStatus(422)->assertJsonValidationErrors(['meeting_url']);
+
+        // Valid Zoom switch + link update succeeds and updates meeting_id
+        $goodRes = $this->patchJson("/api/admin/live-classes/{$liveClass->id}/meeting-link", [
+            'platform' => 'zoom',
+            'meeting_url' => 'https://zoom.us/j/9876543210',
+        ]);
+        $goodRes->assertStatus(200)
+            ->assertJsonPath('data.platform', 'zoom')
+            ->assertJsonPath('data.meeting_url', 'https://zoom.us/j/9876543210')
+            ->assertJsonPath('data.meeting_id', '9876543210');
+    }
+
+    /**
+     * Back-to-back teacher classes (ending at 11:00, next starting at 11:00) are allowed.
+     */
+    public function test_back_to_back_teacher_schedule_is_allowed(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $start = now()->addDays(2)->setHour(10)->setMinute(0)->setSecond(0);
+
+        LiveClass::create([
+            'class_level' => 10,
+            'subject_id' => $this->subject->id,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'First Period',
+            'platform' => 'google_meet',
+            'meeting_url' => 'https://meet.google.com/abc-defg-hij',
+            'scheduled_at' => $start,
+            'duration_minutes' => 60, // ends at 11:00
+            'status' => 'scheduled',
+        ]);
+
+        $backToBack = $this->postJson('/api/admin/live-classes', [
+            'class_level' => 9,
+            'subject_id' => $this->subject->id,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'Second Period Back-to-Back',
+            'platform' => 'google_meet',
+            'meeting_url' => 'https://meet.google.com/xyz-uvwx-rst',
+            'scheduled_at' => $start->copy()->addMinutes(60)->toDateTimeString(),
+            'duration_minutes' => 60,
+        ]);
+
+        $backToBack->assertStatus(201);
+    }
+
+    /**
+     * Class 1 live class notifications must NOT notify Class 10 students.
+     */
+    public function test_class_1_notification_does_not_leak_to_class_10_students(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $class1Student = User::create([
+            'name' => 'Grade 1 Kid',
+            'email' => 'kid1@test.com',
+            'mobile' => '7777770011',
+            'role' => 'student',
+            'password' => bcrypt('password'),
+            'is_active' => true,
+            'is_verified' => true,
+        ]);
+        StudentProfile::create([
+            'user_id' => $class1Student->id,
+            'name' => 'Grade 1 Kid',
+            'class' => 'Class 1',
+            'school_name' => 'Primary School',
+            'district' => 'Kolkata',
+        ]);
+
+        StudentProfile::create([
+            'user_id' => $this->student->id,
+            'name' => 'Grade 10 Student',
+            'class' => 'Class 10',
+            'school_name' => 'High School',
+            'district' => 'Kolkata',
+        ]);
+
+        $response = $this->postJson('/api/admin/live-classes', [
+            'class_level' => 1,
+            'subject_id' => $this->subject->id,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'Class 1 Alphabet Fun',
+            'platform' => 'google_meet',
+            'meeting_url' => 'https://meet.google.com/one-twoo-thr',
+            'scheduled_at' => now()->addDay()->toDateTimeString(),
+            'duration_minutes' => 45,
+            'is_published' => true,
+            'notify_students' => true,
+        ]);
+
+        $response->assertStatus(201);
+
+        $this->assertEquals(1, Notification::where('user_id', $class1Student->id)->count());
+        $this->assertEquals(0, Notification::where('user_id', $this->student->id)->count());
+    }
+
+    /**
+     * Status transition guards and reschedule clearing cancellation reason.
+     */
+    public function test_status_transition_guards_and_reschedule_clears_cancellation_reason(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $noUrlClass = LiveClass::create([
+            'class_level' => 10,
+            'subject_id' => $this->subject->id,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'No URL Session',
+            'platform' => 'other',
+            'meeting_url' => '',
+            'scheduled_at' => now()->addDay(),
+            'duration_minutes' => 60,
+            'status' => 'scheduled',
+        ]);
+
+        // Cannot go live without a meeting URL
+        $this->patchJson("/api/admin/live-classes/{$noUrlClass->id}/status", ['status' => 'live'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['status']);
+
+        $liveClass = LiveClass::create([
+            'class_level' => 10,
+            'subject_id' => $this->subject->id,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'Cancelled Then Reopened',
+            'platform' => 'google_meet',
+            'meeting_url' => 'https://meet.google.com/abc-defg-hij',
+            'scheduled_at' => now()->addDay(),
+            'duration_minutes' => 60,
+            'status' => 'scheduled',
+        ]);
+
+        $this->patchJson("/api/admin/live-classes/{$liveClass->id}/cancel", [
+            'reason' => 'Power outage',
+        ])->assertStatus(200);
+
+        // Cannot mark cancelled class directly live
+        $this->patchJson("/api/admin/live-classes/{$liveClass->id}/status", ['status' => 'live'])
+            ->assertStatus(422);
+
+        // Rescheduling reopens it and clears cancellation_reason
+        $this->patchJson("/api/admin/live-classes/{$liveClass->id}/reschedule", [
+            'scheduled_at' => now()->addDays(2)->toDateTimeString(),
+        ])->assertStatus(200)
+            ->assertJsonPath('data.status', 'scheduled')
+            ->assertJsonPath('data.cancellation_reason', null);
     }
 }

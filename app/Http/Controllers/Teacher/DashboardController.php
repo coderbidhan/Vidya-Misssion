@@ -23,10 +23,14 @@ class DashboardController extends Controller
     {
         $teacher = $request->user();
 
+        $liveStats = LiveClass::where('teacher_id', $teacher->id)
+            ->selectRaw("COUNT(*) as total, SUM(CASE WHEN status = 'scheduled' THEN 1 ELSE 0 END) as upcoming")
+            ->first();
+
         $stats = [
             'recorded_classes' => RecordedClass::where('teacher_id', $teacher->id)->count(),
-            'live_classes' => LiveClass::where('teacher_id', $teacher->id)->count(),
-            'upcoming_classes' => LiveClass::where('teacher_id', $teacher->id)->where('status', 'scheduled')->count(),
+            'live_classes' => (int) ($liveStats->total ?? 0),
+            'upcoming_classes' => (int) ($liveStats->upcoming ?? 0),
             'notes_uploaded' => Note::where('teacher_id', $teacher->id)->count(),
             'subjects_assigned' => $teacher->subjects()->count(),
         ];

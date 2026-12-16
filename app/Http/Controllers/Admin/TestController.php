@@ -20,7 +20,7 @@ class TestController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
-        $query = Test::with(['chapter:id,title,subject_id,class_level'])
+        $query = Test::with(['chapter:id,title,subject_id,class_level', 'chapter.subject:id,name'])
             ->withCount('questions');
 
         if ($request->filled('class_level')) {
@@ -44,8 +44,10 @@ class TestController extends Controller
             $query->where('title', 'like', "%{$search}%");
         }
 
+        $perPage = min(max($request->integer('per_page', 20), 1), 100);
+
         $tests = $query->orderByDesc('created_at')
-            ->paginate($request->integer('per_page', 20));
+            ->paginate($perPage);
 
         return $this->paginatedResponse($tests);
     }

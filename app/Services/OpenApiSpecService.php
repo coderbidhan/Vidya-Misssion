@@ -1786,6 +1786,33 @@ class OpenApiSpecService
                     ],
                 ],
             ],
+            '/api/admin/live-classes/{id}/meeting-link' => [
+                'patch' => [
+                    'tags' => ['Admin - Live Classes Management'],
+                    'summary' => 'Update or replace the meeting URL for a live class',
+                    'security' => [['BearerAuth' => []]],
+                    'parameters' => [['name' => 'id', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'integer', 'example' => 1]]],
+                    'requestBody' => [
+                        'required' => true,
+                        'content' => [
+                            'application/json' => [
+                                'schema' => [
+                                    'type' => 'object',
+                                    'required' => ['meeting_url'],
+                                    'properties' => [
+                                        'platform' => ['type' => 'string', 'enum' => ['google_meet', 'zoom', 'teams', 'youtube_live', 'other'], 'example' => 'google_meet'],
+                                        'meeting_url' => ['type' => 'string', 'example' => 'https://meet.google.com/abc-defg-hij'],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                    'responses' => [
+                        '200' => ['description' => 'Meeting URL updated successfully'],
+                        '422' => ['description' => 'Invalid meeting URL for provider'],
+                    ],
+                ],
+            ],
             '/api/admin/live-classes/{id}/reschedule' => [
                 'patch' => [
                     'tags' => ['Admin - Live Classes Management'],
@@ -2101,15 +2128,34 @@ class OpenApiSpecService
                     ],
                 ],
             ],
+            '/api/admin/questions/template' => [
+                'get' => [
+                    'tags' => ['Admin - Tests & Assessments'],
+                    'summary' => 'Download the Excel (.xlsx) template for bulk MCQ question upload',
+                    'security' => [['BearerAuth' => []]],
+                    'responses' => [
+                        '200' => ['description' => 'Excel (.xlsx) template binary file'],
+                    ],
+                ],
+            ],
             '/api/admin/tests/{id}/questions' => [
                 'post' => [
                     'tags' => ['Admin - Tests & Assessments'],
-                    'summary' => 'Bulk insert MCQ questions for a test',
+                    'summary' => 'Bulk insert MCQ questions for a test (Excel .xlsx/.csv file or JSON array)',
                     'security' => [['BearerAuth' => []]],
                     'parameters' => [['name' => 'id', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'integer', 'example' => 401]]],
                     'requestBody' => [
                         'required' => true,
                         'content' => [
+                            'multipart/form-data' => [
+                                'schema' => [
+                                    'type' => 'object',
+                                    'required' => ['file'],
+                                    'properties' => [
+                                        'file' => ['type' => 'string', 'format' => 'binary', 'description' => 'Excel (.xlsx) or CSV (.csv) file matching the downloaded template'],
+                                    ],
+                                ],
+                            ],
                             'application/json' => [
                                 'schema' => [
                                     'type' => 'object',

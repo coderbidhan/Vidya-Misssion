@@ -62,9 +62,11 @@ class LiveClass extends Model
                 $model->ends_at = $start->copy()->addMinutes($model->duration_minutes);
             }
 
-            // Auto-extract meeting ID if empty and URL is present
-            if (empty($model->meeting_id) && ! empty($model->meeting_url)) {
-                $model->meeting_id = MeetingProviderService::extractMeetingId($model->meeting_url, $model->platform ?? 'other');
+            // Re-extract meeting ID when URL or platform changes (unless explicitly set)
+            if (! $model->isDirty('meeting_id') && (empty($model->meeting_id) || $model->isDirty('meeting_url') || $model->isDirty('platform'))) {
+                $model->meeting_id = ! empty($model->meeting_url)
+                    ? MeetingProviderService::extractMeetingId($model->meeting_url, $model->platform ?? 'other')
+                    : null;
             }
 
             // Default timezone
@@ -118,6 +120,29 @@ class LiveClass extends Model
         return $this->belongsTo(User::class, 'updated_by');
     }
 
+    /**
+     * Query active students matching the given class level (if set).
+     */
+    public static function activeStudentsQuery(?int $classLevel): Builder
+    {
+        $query = User::where('role', 'student')->where('is_active', true);
+
+        if ($classLevel !== null) {
+            $query->whereHas('studentProfile', function ($sp) use ($classLevel) {
+                $sp->where(function ($w) use ($classLevel) {
+                    $w->where('class', (string) $classLevel)
+                        ->orWhere('class', "Class {$classLevel}")
+                        ->orWhere('class', "class {$classLevel}")
+                        ->orWhere('class', "Standard {$classLevel}")
+                        ->orWhere('class', "Std {$classLevel}")
+                        ->orWhere('class', 'like', "Class {$classLevel} %");
+                });
+            });
+        }
+
+        return $query;
+    }
+
     // -------------------------------------------------------------------------
     // Query Scopes
     // -------------------------------------------------------------------------
@@ -156,18 +181,22 @@ class LiveClass extends Model
 
     /**
      * Sessions requiring attention:
-     * - Missing or invalid meeting URL
+     * - Scheduled or live sessions missing a meeting URL
      * - Scheduled start time has passed (by >15 mins) but status is still 'scheduled'
      */
     public function scopeRequiringAttention(Builder $query): Builder
     {
         return $query->where(function ($q) {
-            $q->whereNull('meeting_url')
-                ->orWhere('meeting_url', '')
-                ->orWhere(function ($pastScheduled) {
-                    $pastScheduled->where('status', 'scheduled')
-                        ->where('scheduled_at', '<', now()->subMinutes(15));
-                });
+            $q->where(function ($missingLink) {
+                $missingLink->whereIn('status', ['scheduled', 'live'])
+                    ->where(function ($url) {
+                        $url->whereNull('meeting_url')
+                            ->orWhere('meeting_url', '');
+                    });
+            })->orWhere(function ($pastScheduled) {
+                $pastScheduled->where('status', 'scheduled')
+                    ->where('scheduled_at', '<', now()->subMinutes(15));
+            });
         });
     }
 
@@ -197,7 +226,7 @@ class LiveClass extends Model
 
     public function canGoLive(): bool
     {
-        return in_array($this->status, ['scheduled', 'draft']);
+        return $this->status === 'scheduled';
     }
 
     public function canComplete(): bool

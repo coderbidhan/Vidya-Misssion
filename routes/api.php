@@ -226,6 +226,7 @@ Route::middleware(['auth:sanctum', 'single_device'])->group(function () {
         Route::post('live-classes', [AdminLiveClassController::class, 'store'])->name('admin.live-classes.store');
         Route::put('live-classes/{id}', [AdminLiveClassController::class, 'update'])->name('admin.live-classes.update');
         Route::patch('live-classes/{id}/status', [AdminLiveClassController::class, 'updateStatus'])->name('admin.live-classes.status');
+        Route::patch('live-classes/{id}/meeting-link', [AdminLiveClassController::class, 'updateMeetingLink'])->name('admin.live-classes.meeting-link');
         Route::patch('live-classes/{id}/reschedule', [AdminLiveClassController::class, 'reschedule'])->name('admin.live-classes.reschedule');
         Route::patch('live-classes/{id}/cancel', [AdminLiveClassController::class, 'cancel'])->name('admin.live-classes.cancel');
         Route::delete('live-classes/{id}', [AdminLiveClassController::class, 'destroy'])->name('admin.live-classes.destroy');
@@ -245,6 +246,7 @@ Route::middleware(['auth:sanctum', 'single_device'])->group(function () {
         Route::delete('tests/{id}', [AdminTestController::class, 'destroy'])->name('admin.tests.destroy');
 
         // Questions
+        Route::get('questions/template', [QuestionController::class, 'downloadTemplate'])->name('admin.questions.template');
         Route::post('tests/{id}/questions', [QuestionController::class, 'bulkStore'])->name('admin.questions.bulk');
         Route::put('questions/{id}', [QuestionController::class, 'update'])->name('admin.questions.update');
         Route::delete('questions/{id}', [QuestionController::class, 'destroy'])->name('admin.questions.destroy');

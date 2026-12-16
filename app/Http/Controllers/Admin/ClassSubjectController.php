@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Chapter;
 use App\Models\ClassSubject;
 use App\Models\Subject;
+use App\Services\CurriculumCacheService;
 use App\Traits\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -49,11 +50,13 @@ class ClassSubjectController extends Controller
      */
     public function allMappings(): JsonResponse
     {
-        $mappings = ClassSubject::with('subject')->get()->map(fn ($cs) => [
-            'class_level' => $cs->class_level,
-            'subject_id' => $cs->subject_id,
-            'subject_name' => $cs->subject->name,
-        ]);
+        $mappings = CurriculumCacheService::rememberCurriculum('admin:class_subjects_all', function () {
+            return ClassSubject::with('subject:id,name')->get()->map(fn ($cs) => [
+                'class_level' => $cs->class_level,
+                'subject_id' => $cs->subject_id,
+                'subject_name' => $cs->subject?->name ?? 'Subject',
+            ])->all();
+        });
 
         return $this->successResponse($mappings);
     }
@@ -83,6 +86,8 @@ class ClassSubjectController extends Controller
         ClassSubject::where('class_level', $classLevel)
             ->where('subject_id', $subjectId)
             ->delete();
+
+        CurriculumCacheService::bumpCurriculumVersion();
 
         return $this->successResponse(null, "Subject removed from Class {$classLevel}.");
     }

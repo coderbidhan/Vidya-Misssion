@@ -30,7 +30,8 @@
         <p>Your upcoming live class is starting very soon. Get ready!</p>
         <div class="card">
             <div class="card-title">{{ $liveClass->title }}</div>
-            <div class="card-row">📅 <strong>Time:</strong> {{ $liveClass->scheduled_at->format('d M Y, h:i A') }}</div>
+            @php($classTz = $liveClass->timezone ?: 'Asia/Kolkata')
+            <div class="card-row">📅 <strong>Time:</strong> {{ $liveClass->scheduled_at->copy()->timezone($classTz)->format('d M Y, h:i A') }} ({{ $classTz }})</div>
             <div class="card-row">⏱ <strong>Duration:</strong> {{ $liveClass->duration_minutes }} minutes</div>
             <div class="card-row">📡 <strong>Platform:</strong> {{ ucfirst(str_replace('_', ' ', $liveClass->platform)) }}</div>
             @if($liveClass->teacher)

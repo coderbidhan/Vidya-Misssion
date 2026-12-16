@@ -422,7 +422,10 @@ function toast(msg, type = 'info') {
     const icons = { success: '✓', error: '✕', info: 'ℹ' };
     const t = document.createElement('div');
     t.className = `toast toast-${type}`;
-    t.innerHTML = `<span>${icons[type]}</span>${msg}`;
+    const iconSpan = document.createElement('span');
+    iconSpan.textContent = icons[type] || 'ℹ';
+    t.appendChild(iconSpan);
+    t.appendChild(document.createTextNode(String(msg ?? '')));
     document.getElementById('toastContainer').appendChild(t);
     setTimeout(() => t.remove(), 4500);
 }

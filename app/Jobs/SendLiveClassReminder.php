@@ -4,7 +4,6 @@ namespace App\Jobs;
 
 use App\Mail\LiveClassReminderMail;
 use App\Models\LiveClass;
-use App\Models\User;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Mail;
@@ -24,21 +23,27 @@ class SendLiveClassReminder implements ShouldQueue
      */
     public function handle(): void
     {
-        $windowStart = now()->addMinutes(29);
-        $windowEnd = now()->addMinutes(31);
+        // Exact 1-minute window [29m59s .. 30m59s] aligned with everyMinute() schedule to prevent duplicate emails
+        $windowStart = now()->addMinutes(30)->startOfMinute();
+        $windowEnd = $windowStart->copy()->endOfMinute();
 
         LiveClass::where('status', 'scheduled')
+            ->where('is_published', true)
             ->whereBetween('scheduled_at', [$windowStart, $windowEnd])
-            ->with(['teacher:id,name,email', 'chapter.subject'])
+            ->with(['teacher:id,name,email', 'subject:id,name', 'chapter.subject'])
             ->chunk(50, function ($classes) {
                 foreach ($classes as $class) {
-                    // Get students enrolled (those who have accessed this chapter's content)
-                    $subject = $class->chapter->subject;
+                    $classLevel = $class->class_level ?? $class->chapter?->class_level;
 
-                    // Send to students who are in trial or subscribed
-                    User::where('role', 'student')
-                        ->where('is_active', true)
-                        ->whereNotNull('trial_starts_at')
+                    LiveClass::activeStudentsQuery($classLevel)
+                        ->whereNotNull('email')
+                        ->where(function ($q) {
+                            $q->whereNotNull('trial_starts_at')
+                                ->orWhereHas('userSubscriptions', function ($sub) {
+                                    $sub->where('payment_status', 'completed')
+                                        ->where('ends_at', '>=', now());
+                                });
+                        })
                         ->chunk(100, function ($students) use ($class) {
                             foreach ($students as $student) {
                                 Mail::to($student->email)->send(new LiveClassReminderMail($student, $class));

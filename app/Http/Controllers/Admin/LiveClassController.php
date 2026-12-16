@@ -9,7 +9,7 @@ use App\Http\Requests\Admin\RescheduleLiveClassRequest;
 use App\Http\Requests\Admin\UpdateLiveClassStatusRequest;
 use App\Models\LiveClass;
 use App\Models\Notification;
-use App\Models\User;
+use App\Services\MeetingProviderService;
 use App\Traits\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -27,12 +27,16 @@ class LiveClassController extends Controller
     {
         $now = now();
 
-        $total = LiveClass::count();
-        $scheduled = LiveClass::where('status', 'scheduled')->count();
-        $live = LiveClass::where('status', 'live')->count();
-        $completed = LiveClass::where('status', 'completed')->count();
-        $cancelled = LiveClass::where('status', 'cancelled')->count();
-        $upcoming = LiveClass::where('status', 'scheduled')->where('scheduled_at', '>=', $now)->count();
+        $agg = LiveClass::selectRaw(
+            'COUNT(*) as total_classes,
+            SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as scheduled_classes,
+            SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as live_classes,
+            SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as completed_classes,
+            SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as cancelled_classes,
+            SUM(CASE WHEN status = ? AND scheduled_at >= ? THEN 1 ELSE 0 END) as upcoming_classes',
+            ['scheduled', 'live', 'completed', 'cancelled', 'scheduled', $now]
+        )->first();
+
         $requiringAttention = LiveClass::requiringAttention()->count();
 
         // Grade breakdown for Classes 1–10
@@ -53,12 +57,12 @@ class LiveClassController extends Controller
             ->pluck('count', 'platform');
 
         return $this->successResponse([
-            'total_classes' => $total,
-            'scheduled_classes' => $scheduled,
-            'live_classes' => $live,
-            'completed_classes' => $completed,
-            'cancelled_classes' => $cancelled,
-            'upcoming_classes' => $upcoming,
+            'total_classes' => (int) ($agg->total_classes ?? 0),
+            'scheduled_classes' => (int) ($agg->scheduled_classes ?? 0),
+            'live_classes' => (int) ($agg->live_classes ?? 0),
+            'completed_classes' => (int) ($agg->completed_classes ?? 0),
+            'cancelled_classes' => (int) ($agg->cancelled_classes ?? 0),
+            'upcoming_classes' => (int) ($agg->upcoming_classes ?? 0),
             'requiring_attention' => $requiringAttention,
             'grade_breakdown' => $grades,
             'platform_breakdown' => $platformBreakdown,
@@ -129,18 +133,20 @@ class LiveClassController extends Controller
         }
 
         if ($request->filled('search')) {
-            $search = $request->input('search');
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                    ->orWhere('description', 'like', "%{$search}%")
-                    ->orWhere('learning_objectives', 'like', "%{$search}%")
-                    ->orWhere('meeting_url', 'like', "%{$search}%")
-                    ->orWhereHas('teacher', fn ($t) => $t->where('name', 'like', "%{$search}%"));
+            $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $request->input('search'));
+            $query->where(function ($q) use ($escaped) {
+                $q->where('title', 'like', "%{$escaped}%")
+                    ->orWhere('description', 'like', "%{$escaped}%")
+                    ->orWhere('learning_objectives', 'like', "%{$escaped}%")
+                    ->orWhere('meeting_url', 'like', "%{$escaped}%")
+                    ->orWhereHas('teacher', fn ($t) => $t->where('name', 'like', "%{$escaped}%"));
             });
         }
 
+        $perPage = min(max($request->integer('per_page', 20), 1), 100);
+
         $classes = $query->orderByDesc('scheduled_at')
-            ->paginate($request->integer('per_page', 20));
+            ->paginate($perPage);
 
         return $this->paginatedResponse($classes);
     }
@@ -172,6 +178,7 @@ class LiveClassController extends Controller
     {
         $data = $request->validated();
         $data['status'] = $data['status'] ?? 'scheduled';
+        $data['is_published'] = array_key_exists('is_published', $data) ? (bool) $data['is_published'] : true;
         $data['created_by'] = $request->user()?->id;
         $data['updated_by'] = $request->user()?->id;
 
@@ -196,9 +203,53 @@ class LiveClassController extends Controller
         $data = $request->validated();
         $data['updated_by'] = $request->user()?->id;
 
+        if (($data['status'] ?? $class->status) === 'scheduled') {
+            $data['cancellation_reason'] = null;
+        }
+
         $class->update($data);
 
+        if ($request->boolean('notify_students', false) && $class->is_published) {
+            $this->notifyStudentsAboutClass($class, 'updated');
+        }
+
         return $this->successResponse($class->fresh(['subject', 'chapter', 'teacher:id,name']), 'Live class updated successfully.');
+    }
+
+    /**
+     * Update only the meeting link (and optionally platform) of a live class.
+     *
+     * PATCH /api/admin/live-classes/{id}/meeting-link
+     */
+    public function updateMeetingLink(Request $request, int $id): JsonResponse
+    {
+        $class = LiveClass::findOrFail($id);
+
+        $validated = $request->validate([
+            'platform' => ['nullable', 'in:google_meet,zoom,teams,youtube_live,other'],
+            'meeting_url' => ['required', 'url', 'max:1000'],
+        ]);
+
+        $platform = $validated['platform'] ?? $class->platform ?? 'other';
+        $validation = MeetingProviderService::validateMeetingUrl($validated['meeting_url'], $platform);
+
+        if (! $validation['valid']) {
+            return $this->errorResponse(
+                $validation['error'] ?? 'Invalid meeting URL.',
+                422,
+                'VALIDATION_ERROR',
+                ['meeting_url' => [$validation['error'] ?? 'Invalid meeting URL.']]
+            );
+        }
+
+        $class->update([
+            'platform' => $platform,
+            'meeting_url' => trim($validated['meeting_url']),
+            'meeting_id' => MeetingProviderService::extractMeetingId($validated['meeting_url'], $platform),
+            'updated_by' => $request->user()?->id,
+        ]);
+
+        return $this->successResponse($class->fresh(['subject', 'chapter', 'teacher:id,name']), 'Meeting URL updated successfully.');
     }
 
     /**
@@ -209,6 +260,7 @@ class LiveClassController extends Controller
     public function updateStatus(UpdateLiveClassStatusRequest $request, int $id): JsonResponse
     {
         $class = LiveClass::findOrFail($id);
+        $previousStatus = $class->status;
         $newStatus = $request->status;
 
         $updateData = [
@@ -216,11 +268,17 @@ class LiveClassController extends Controller
             'updated_by' => $request->user()?->id,
         ];
 
-        if ($request->filled('recording_url')) {
-            $updateData['recording_url'] = $request->recording_url;
+        if ($request->has('recording_url')) {
+            $updateData['recording_url'] = $request->filled('recording_url') ? $request->recording_url : null;
         }
 
-        if ($request->filled('cancellation_reason')) {
+        if ($newStatus === 'cancelled') {
+            $updateData['cancellation_reason'] = $request->filled('cancellation_reason')
+                ? $request->cancellation_reason
+                : ($class->cancellation_reason ?: 'Cancelled by administrator.');
+        } elseif ($newStatus === 'scheduled') {
+            $updateData['cancellation_reason'] = null;
+        } elseif ($request->filled('cancellation_reason')) {
             $updateData['cancellation_reason'] = $request->cancellation_reason;
         }
 
@@ -230,12 +288,12 @@ class LiveClassController extends Controller
 
         $class->update($updateData);
 
-        // Notify students if marked live
-        if ($newStatus === 'live' && $class->is_published) {
+        // Notify students only on transition into 'live'
+        if ($newStatus === 'live' && $previousStatus !== 'live' && $class->is_published) {
             $this->notifyStudentsAboutClass($class, 'live');
         }
 
-        return $this->successResponse($class->fresh(), "Live class marked as {$newStatus}.");
+        return $this->successResponse($class->fresh(['subject', 'chapter', 'teacher:id,name']), "Live class marked as {$newStatus}.");
     }
 
     /**
@@ -250,6 +308,7 @@ class LiveClassController extends Controller
         $updateData = [
             'scheduled_at' => $request->scheduled_at,
             'status' => 'scheduled',
+            'cancellation_reason' => null,
             'updated_by' => $request->user()?->id,
         ];
 
@@ -260,10 +319,10 @@ class LiveClassController extends Controller
         $class->update($updateData);
 
         if ($request->boolean('notify_students', true) && $class->is_published) {
-            $this->notifyStudentsAboutClass($class, 'rescheduled');
+            $this->notifyStudentsAboutClass($class, 'rescheduled', $request->input('reschedule_reason'));
         }
 
-        return $this->successResponse($class->fresh(), 'Live class rescheduled successfully.');
+        return $this->successResponse($class->fresh(['subject', 'chapter', 'teacher:id,name']), 'Live class rescheduled successfully.');
     }
 
     /**
@@ -275,6 +334,10 @@ class LiveClassController extends Controller
     {
         $class = LiveClass::findOrFail($id);
 
+        if (! $class->canCancel() && $class->status !== 'cancelled') {
+            return $this->errorResponse("Cannot cancel a live class that is currently '{$class->status}'.", 422);
+        }
+
         $class->update([
             'status' => 'cancelled',
             'cancellation_reason' => $request->reason,
@@ -285,7 +348,7 @@ class LiveClassController extends Controller
             $this->notifyStudentsAboutClass($class, 'cancelled');
         }
 
-        return $this->successResponse($class->fresh(), 'Live class cancelled successfully.');
+        return $this->successResponse($class->fresh(['subject', 'chapter', 'teacher:id,name']), 'Live class cancelled successfully.');
     }
 
     /**
@@ -304,8 +367,11 @@ class LiveClassController extends Controller
     /**
      * Helper to send in-app notifications to eligible students.
      */
-    private function notifyStudentsAboutClass(LiveClass $class, string $action): void
+    private function notifyStudentsAboutClass(LiveClass $class, string $action, ?string $extraReason = null): void
     {
+        $tz = $class->timezone ?: 'Asia/Kolkata';
+        $formattedTime = $class->scheduled_at->copy()->timezone($tz)->format('d M Y, h:i A');
+
         $title = match ($action) {
             'scheduled' => "New Live Class: {$class->title}",
             'rescheduled' => "Rescheduled: {$class->title}",
@@ -315,22 +381,21 @@ class LiveClassController extends Controller
         };
 
         $body = match ($action) {
-            'scheduled' => "A new live class is scheduled for {$class->scheduled_at->format('d M Y, h:i A')}.",
-            'rescheduled' => "This class has been moved to {$class->scheduled_at->format('d M Y, h:i A')}.",
+            'scheduled' => "A new live class is scheduled for {$formattedTime} ({$tz}).",
+            'rescheduled' => "This class has been moved to {$formattedTime} ({$tz})."
+                .($extraReason ? " Reason: {$extraReason}" : ''),
             'cancelled' => 'Class cancelled. Reason: '.($class->cancellation_reason ?? 'Administrative rescheduling.'),
             'live' => 'The live session has started! Join now.',
-            default => 'Class schedule update.',
+            default => "Live class schedule updated ({$formattedTime} {$tz}).",
         };
 
-        $students = User::where('role', 'student')
-            ->where('is_active', true)
-            ->when($class->class_level, function ($q) use ($class) {
-                $q->whereHas('studentProfile', function ($sp) use ($class) {
-                    $sp->where('class', 'like', "%{$class->class_level}%");
-                });
-            })
-            ->pluck('id');
+        $students = LiveClass::activeStudentsQuery($class->class_level)->pluck('id');
 
+        if ($students->isEmpty()) {
+            return;
+        }
+
+        $now = now();
         $notifications = $students->map(fn ($studentId) => [
             'user_id' => $studentId,
             'title' => $title,
@@ -343,8 +408,8 @@ class LiveClassController extends Controller
                 'platform' => $class->platform,
             ]),
             'read_at' => null,
-            'created_at' => now(),
-            'updated_at' => now(),
+            'created_at' => $now,
+            'updated_at' => $now,
         ])->toArray();
 
         collect($notifications)->chunk(500)->each(fn ($chunk) => Notification::insert($chunk->toArray()));

@@ -51,8 +51,10 @@ class NoteController extends Controller
             });
         }
 
+        $perPage = min(max($request->integer('per_page', 20), 1), 100);
+
         $notes = $query->orderByDesc('created_at')
-            ->paginate($request->integer('per_page', 20));
+            ->paginate($perPage);
 
         return $this->paginatedResponse($notes);
     }

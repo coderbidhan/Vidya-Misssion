@@ -13,6 +13,12 @@ class BulkQuestionsRequest extends FormRequest
 
     public function rules(): array
     {
+        if ($this->hasFile('file')) {
+            return [
+                'file' => ['required', 'file', 'extensions:xlsx,csv,txt', 'max:5120'],
+            ];
+        }
+
         return [
             'questions' => ['required', 'array', 'min:1'],
             'questions.*.question_text' => ['required', 'string'],

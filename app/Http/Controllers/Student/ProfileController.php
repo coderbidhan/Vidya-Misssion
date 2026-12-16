@@ -25,15 +25,20 @@ class ProfileController extends Controller
      */
     public function show(Request $request): JsonResponse
     {
-        $user = $request->user()->load('studentProfile');
+        $user = $request->user()->load('studentProfile:id,user_id,name,class,school_name,district,avatar_url');
+
+        $isInTrial = $user->isInTrial();
+        $isTrialExpired = $user->isTrialExpired();
+        $hasActiveSubscription = $user->hasActiveSubscription();
+        $hasAccess = in_array($user->role, ['admin', 'teacher'], true) || $isInTrial || $hasActiveSubscription;
 
         return $this->successResponse([
             'user' => $user,
             'profile' => $user->studentProfile,
-            'is_in_trial' => $user->isInTrial(),
-            'is_trial_expired' => $user->isTrialExpired(),
-            'has_active_subscription' => $user->hasActiveSubscription(),
-            'has_access' => $user->hasAccess(),
+            'is_in_trial' => $isInTrial,
+            'is_trial_expired' => $isTrialExpired,
+            'has_active_subscription' => $hasActiveSubscription,
+            'has_access' => $hasAccess,
         ]);
     }
 

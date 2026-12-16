@@ -4,7 +4,6 @@ namespace App\Console\Commands;
 
 use App\Models\LiveClass;
 use App\Models\Notification;
-use App\Models\User;
 use Illuminate\Console\Command;
 
 class ManageLiveClassLifecycle extends Command
@@ -35,7 +34,7 @@ class ManageLiveClassLifecycle extends Command
         // 1. Auto-complete sessions that were started (status: 'live') and whose end time + 15 min grace period has elapsed
         $completedCount = 0;
         $liveClassesPastEnd = LiveClass::where('status', 'live')
-            ->where('ends_at', '<', $now->subMinutes(15))
+            ->where('ends_at', '<', $now->copy()->subMinutes(15))
             ->get();
 
         foreach ($liveClassesPastEnd as $class) {
@@ -45,10 +44,9 @@ class ManageLiveClassLifecycle extends Command
         }
 
         // 2. Report sessions requiring attention
-        $attentionQuery = LiveClass::requiringAttention();
-        $attentionCount = $attentionQuery->count();
+        $attentionCount = LiveClass::requiringAttention()->count();
 
-        // 3. Ensure upcoming sessions (starting in next 15-30 minutes) have in-app student notifications created idempotently
+        // 3. Ensure upcoming sessions (starting in next 30 minutes) have in-app student notifications created idempotently
         $startingSoon = LiveClass::where('status', 'scheduled')
             ->where('is_published', true)
             ->whereBetween('scheduled_at', [$now, $now->copy()->addMinutes(30)])
@@ -56,18 +54,11 @@ class ManageLiveClassLifecycle extends Command
 
         $notificationsCreated = 0;
         foreach ($startingSoon as $class) {
-            // Check student users for this class level
-            $students = User::where('role', 'student')
-                ->where('is_active', true)
-                ->when($class->class_level, function ($q) use ($class) {
-                    $q->whereHas('studentProfile', function ($sp) use ($class) {
-                        $sp->where('class', 'like', "%{$class->class_level}%");
-                    });
-                })
-                ->get();
+            $students = LiveClass::activeStudentsQuery($class->class_level)->get(['id']);
+            $tz = $class->timezone ?: 'Asia/Kolkata';
+            $startTimeFormatted = $class->scheduled_at->copy()->timezone($tz)->format('h:i A');
 
             foreach ($students as $student) {
-                // Idempotently check if notification already exists
                 $alreadySent = Notification::where('user_id', $student->id)
                     ->where('type', 'live_class_reminder')
                     ->whereJsonContains('data->live_class_id', $class->id)
@@ -77,7 +68,7 @@ class ManageLiveClassLifecycle extends Command
                     Notification::create([
                         'user_id' => $student->id,
                         'title' => "Live Class Starting Soon: {$class->title}",
-                        'body' => "Your live session starts at {$class->scheduled_at->format('h:i A')}. Get ready to join!",
+                        'body' => "Your live session starts at {$startTimeFormatted} ({$tz}). Get ready to join!",
                         'type' => 'live_class_reminder',
                         'data' => [
                             'live_class_id' => $class->id,

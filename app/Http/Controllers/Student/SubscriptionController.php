@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Student;
 
 use App\Http\Controllers\Controller;
 use App\Models\Subscription;
+use App\Services\CurriculumCacheService;
 use App\Services\SubscriptionService;
 use App\Traits\ApiResponse;
 use Exception;
@@ -23,7 +24,9 @@ class SubscriptionController extends Controller
      */
     public function plans(): JsonResponse
     {
-        $plans = Subscription::where('is_active', true)->orderBy('price')->get();
+        $plans = CurriculumCacheService::rememberSubscriptions('plans:active', function () {
+            return Subscription::where('is_active', true)->orderBy('price')->get()->all();
+        });
 
         return $this->successResponse($plans);
     }

@@ -50,8 +50,10 @@ class RecordedClassController extends Controller
             });
         }
 
+        $perPage = min(max($request->integer('per_page', 20), 1), 100);
+
         $classes = $query->orderByDesc('created_at')
-            ->paginate($request->integer('per_page', 20));
+            ->paginate($perPage);
 
         return $this->paginatedResponse($classes);
     }

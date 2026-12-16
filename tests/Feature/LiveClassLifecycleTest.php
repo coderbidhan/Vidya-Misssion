@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SendLiveClassReminder;
+use App\Mail\LiveClassReminderMail;
 use App\Models\Chapter;
 use App\Models\ClassSubject;
 use App\Models\LiveClass;
@@ -12,6 +14,7 @@ use App\Models\Subject;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
 
 class LiveClassLifecycleTest extends TestCase
@@ -198,5 +201,38 @@ class LiveClassLifecycleTest extends TestCase
         $this->assertEquals('https://www.youtube.com/watch?v=dQw4w9WgXcQ', $rec->video_url);
         $this->assertEquals('https://www.youtube.com/embed/dQw4w9WgXcQ', $rec->gdrive_embed_url);
         $this->assertEquals('https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg', $rec->thumbnail_url);
+    }
+
+    /**
+     * SendLiveClassReminder job handles whole-subject live classes (null chapter_id) without crashing.
+     */
+    public function test_send_live_class_reminder_job_handles_null_chapter(): void
+    {
+        Mail::fake();
+
+        $this->student->update([
+            'trial_starts_at' => now()->subDay(),
+            'trial_ends_at' => now()->addDays(2),
+        ]);
+
+        LiveClass::create([
+            'class_level' => 10,
+            'subject_id' => $this->subject->id,
+            'chapter_id' => null,
+            'teacher_id' => $this->teacher->id,
+            'title' => 'Whole Subject Doubt Session',
+            'platform' => 'google_meet',
+            'meeting_url' => 'https://meet.google.com/abc-defg-hij',
+            'scheduled_at' => now()->addMinutes(30)->startOfMinute()->addSeconds(15),
+            'duration_minutes' => 60,
+            'status' => 'scheduled',
+            'is_published' => true,
+        ]);
+
+        (new SendLiveClassReminder)->handle();
+
+        Mail::assertSent(LiveClassReminderMail::class, function ($mail) {
+            return $mail->hasTo($this->student->email);
+        });
     }
 }

@@ -24,36 +24,45 @@ class ChapterController extends Controller
      */
     public function bySubject(Request $request, int $subjectId): JsonResponse
     {
-        $subject = Subject::where('is_active', true)->findOrFail($subjectId);
+        $subject = Subject::where('is_active', true)->findOrFail($subjectId, ['id', 'name', 'color', 'icon']);
         $user = $request->user();
         $hasAccess = $user ? $user->hasAccess() : false;
 
         // Determine this student's class level from their profile
-        $studentClass = $user?->studentProfile?->class;
+        $studentClassRaw = $user?->studentProfile?->class;
+        $studentClass = null;
+        if ($studentClassRaw !== null && $studentClassRaw !== '') {
+            $studentClass = is_numeric($studentClassRaw)
+                ? (int) $studentClassRaw
+                : (preg_match('/(\d+)/', (string) $studentClassRaw, $m) ? (int) $m[1] : null);
+        }
 
-        $completedChapterIds = Progress::where('user_id', $user->id)
-            ->where('is_completed', true)
-            ->pluck('chapter_id')
-            ->toArray();
-
-        $chapters = $subject->chapters()
+        $chapterRows = $subject->chapters()
             ->where('is_active', true)
-            // Show chapters matching student's class, OR chapters with no class restriction (null)
             ->when($studentClass, fn ($q) => $q->where(fn ($inner) => $inner->where('class_level', $studentClass)
                 ->orWhereNull('class_level')
-            )
-            )
+            ))
             ->orderBy('class_level')
             ->orderBy('sort_order')
-            ->get()
-            ->map(fn ($chapter) => [
-                'id' => $chapter->id,
-                'title' => $chapter->title,
-                'class_level' => $chapter->class_level,
-                'sort_order' => $chapter->sort_order,
-                'is_completed' => in_array($chapter->id, $completedChapterIds),
-                'is_locked' => ! $hasAccess,
-            ]);
+            ->get(['id', 'title', 'class_level', 'sort_order']);
+
+        $chapterIds = $chapterRows->pluck('id');
+        $completedChapterIds = $chapterIds->isNotEmpty()
+            ? Progress::where('user_id', $user->id)
+                ->whereIn('chapter_id', $chapterIds)
+                ->where('is_completed', true)
+                ->pluck('chapter_id')
+                ->flip()
+            : collect();
+
+        $chapters = $chapterRows->map(fn ($chapter) => [
+            'id' => $chapter->id,
+            'title' => $chapter->title,
+            'class_level' => $chapter->class_level,
+            'sort_order' => $chapter->sort_order,
+            'is_completed' => $completedChapterIds->has($chapter->id),
+            'is_locked' => ! $hasAccess,
+        ]);
 
         return $this->successResponse([
             'subject' => $subject->only(['id', 'name', 'color', 'icon']),
