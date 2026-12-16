@@ -20,8 +20,8 @@ class YouTubeService
             return $input;
         }
 
-        // Standard YouTube URL formats (watch?v=, youtu.be/, /embed/, /v/, /shorts/)
-        $pattern = '/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|v\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i';
+        // Standard YouTube URL formats (watch?v=, youtu.be/, /embed/, /v/, /shorts/, /live/)
+        $pattern = '/(?:(?:m\.|www\.|music\.)?youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|v\/|shorts\/|live\/)|youtu\.be\/|studio\.youtube\.com\/video\/)([a-zA-Z0-9_-]{11})/i';
         if (preg_match($pattern, $input, $matches)) {
             return $matches[1];
         }

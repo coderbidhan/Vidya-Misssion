@@ -19,6 +19,13 @@ class YouTubeServiceTest extends TestCase
         $this->assertEquals('dQw4w9WgXcQ', YouTubeService::extractVideoId($url));
     }
 
+    public function test_extracts_video_id_from_live_url(): void
+    {
+        $url = 'https://www.youtube.com/live/96Tki1Qg5Pw?si=fOogfRCo0kT35DaS';
+        $this->assertEquals('96Tki1Qg5Pw', YouTubeService::extractVideoId($url));
+        $this->assertTrue(YouTubeService::isValidYouTubeUrl($url));
+    }
+
     public function test_extracts_video_id_from_embed_url(): void
     {
         $url = 'https://www.youtube.com/embed/dQw4w9WgXcQ';

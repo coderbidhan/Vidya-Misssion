@@ -78,6 +78,16 @@ class MeetingProviderServiceTest extends TestCase
         $this->assertEquals('9876543210', $id);
     }
 
+    public function test_youtube_live_validation_and_id_extraction(): void
+    {
+        $liveUrl = 'https://www.youtube.com/live/96Tki1Qg5Pw?si=fOogfRCo0kT35DaS';
+        $validation = MeetingProviderService::validateMeetingUrl($liveUrl, MeetingProviderService::PROVIDER_YOUTUBE_LIVE);
+        $this->assertTrue($validation['valid']);
+
+        $id = MeetingProviderService::extractMeetingId($liveUrl, MeetingProviderService::PROVIDER_YOUTUBE_LIVE);
+        $this->assertEquals('96Tki1Qg5Pw', $id);
+    }
+
     /**
      * Test URL masking for unauthorized users.
      */
